@@ -41,7 +41,7 @@ def calculate_seed_scores(
 def distribute_random_seeds(
     size: int,
     n: int,
-    distribution: RandomSeedDistribution = "uniform",
+    distribution: RandomSeedDistribution,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
     """
@@ -52,7 +52,7 @@ def distribute_random_seeds(
             Number of distinct seed indices to return.
         n (int):
             Number of nodes represented by indices in ``[0, n)``.
-        distribution ({"homogeneous", "uniform", "truncated-normal"}, optional):
+        distribution ({"homogeneous", "uniform", "truncated-normal"}):
             Spatial distribution used for the seed indices.
         rng (numpy.random.Generator or None, optional):
             Random number generator. A new default generator is created if omitted.

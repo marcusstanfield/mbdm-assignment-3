@@ -1,10 +1,38 @@
-# Startup
+# EV Adoption, Coordination, and Policy Intervention
 
-Run the simulation model with:
+This repository reproduces the three experiments, figures, and
+policy presentation for Assignment 3 in Model-Based Decision Making course at UvA.
+
+# Start
 
 ```shell
-python -m pip install -r requirements.txt
-PYTHONPATH=src python src/main.py
+pip install -r requirements.txt
+PYTHONPATH=src .venv/bin/python src/main.py
 ```
 
-The script saves result tables to `results/csv/` and figures to `results/img/`.
+The run takes the model parameters from `src/network/config.py`.
+
+It creates:
+
+- Figures 1–3 in `results/img/`.
+- Reproducible sweep, trajectory, summary, and graph-metadata CSVs in
+  `results/csv/`.
+
+The success of the simulation is defined as final adoption of EV of at least 50%. At each step, strategy choices and infrastructure are updated from the same current adoption state, as in the assignment's infrastructure equation. A capital shock is applied before that step's payoffs and infrastructure update.
+Existing generated results must be regenerated after model changes.
+
+## Experiments and seeds
+
+- **Part 1:** Complete network, 200 agents, 150 steps, 15 × 15 initial-state
+  grid, 20 replications per cell. The explicit base seed is 42; each cell and
+  replication receives a deterministic derived seed.
+- **Part 2:** One fixed ER graph (`p=0.03`) and one fixed BA graph (`m=3`),
+  both generated with graph seed 7. The complete graph is included as a
+  benchmark. Each topology uses 100 replications with matched random adopter
+  sets, using seeds 20000–20099. Initial conditions are adoption 0.25 and
+  infrastructure 0.50.
+- **Part 3:** A fixed BA graph generated with seed 7 and 100 matched
+  replications using seeds 30000–30099. The subcritical initial condition is
+  adoption 0.20 and infrastructure 0.25. A temporary payoff subsidy (15 steps)
+  and a one-time infrastructure shock are applied at step 0; each policy is
+  evaluated at three intensity levels against an unforced baseline.
