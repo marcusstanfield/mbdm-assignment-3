@@ -8,31 +8,33 @@ from network.simulation import create_network, run_simulation
 def run_baseline_system_analysis(
     n: int,
     t: int,
-    ensemble_size: int,
+    replications: int,
     adoption_grid_size: int,
     infrastructure_grid_size: int,
     seed: int = 42,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Runs a baseline sweep for initial adoption and infrastructure values. Initial adoption and infrastructure values are distributed evenly across the range [0, 1], and for every combination of these values,
+    Runs a baseline sweep for initial adoption and infrastructure values. Initial adoption and infrastructure values are distributed evenly across the range [0, 1], and for every combination of these values, an ensemble of stochastic seeds is used to poll the initial adopters and simulate the adoption dynamics over fixed number of time steps `t`, one seed for each replication.
+    
+    For reproducibility and to ensure unique seeds for each replication, a deterministic seed is calculated based on the provided base seed `seed`, the grid indices and replication number.
 
     Arguments:
         n (int): The number of nodes in the complete network on which the simulation is performed.
         t (int): The number of time steps for the simulation.
-        ensemble_size (int): The number of replications for each parameter combination.
+        replications (int): The number of replications for each parameter combination.
         adoption_grid_size (int): The number of points in the initial adoption grid.
         infrastructure_grid_size (int): The number of points in the initial infrastructure grid.
         seed (int, optional): Random seed for reproducibility.
 
     Returns:
-        tuple[pd.DataFrame, pd.DataFrame]: A tuple containing the sweep DataFrame and the ensemble DataFrame.
+        tuple[pd.DataFrame, pd.DataFrame]: A tuple containing the sweep DataFrame and the ensemble DataFrame. The sweep DataFrame contains the average final adoption and infrastructure values for each combination of initial adoption and infrastructure values across the ensemble of replications. The ensemble DataFrame contains the results for each individual replication, including the initial conditions, replication number, seed, and final outcomes.
     """
     if n < 1:
         raise ValueError("Number of nodes must be a positive integer.")
     if t < 1:
         raise ValueError("Number of time steps must be a positive integer.")
-    if ensemble_size < 1:
-        raise ValueError("Ensemble size must be a positive integer.")
+    if replications < 1:
+        raise ValueError("Number of replications must be a positive integer.")
     if adoption_grid_size < 1:
         raise ValueError("Adoption grid size must be a positive integer.")
     if infrastructure_grid_size < 1:
@@ -48,10 +50,11 @@ def run_baseline_system_analysis(
         for infrastructure_index, initial_infrastructure in enumerate(infrastructure_grid):
             final_adoptions = []
             final_infrastructures = []
-            for replication in range(ensemble_size):
+            for replication in range(replications):
+                # calculate deterministic seed for each replication
                 _seed = seed + (
                     adoption_index * infrastructure_grid_size + infrastructure_index
-                ) * ensemble_size + replication
+                ) * replications + replication
                 adoption_history, infrastructure_history = run_simulation(
                     network=network,
                     t=t,
@@ -135,6 +138,23 @@ def run_network_structure_analysis(
     initial_infrastructure: float,
     seed: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Run network structure analysis.
+
+    Arguments:
+        n (int): Number of nodes in the network.
+        t (int): Number of time steps for the simulation.
+        replications (int): Number of independent replications to run.
+        initial_adoption (float): Initial fraction of adopted nodes.
+        initial_infrastructure (float): Initial fraction of infrastructure nodes.
+        seed (int): Random seed for reproducibility.
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]: A tuple containing three DataFrames:
+            - Trajectories of the simulations.
+            - Summarized runs.
+            - Metadata of the networks.
+    """
     if n < 4:
         raise ValueError("Network size must be at least four.")
     if replications < 1:
@@ -206,6 +226,55 @@ def run_policy_comparison(
     subsidy_levels: tuple[float, ...],
     infrastructure_shock_levels: tuple[float, ...],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Compare an unforced baseline, temporary payoff subsidies, and one-time
+    infrastructure shocks on the same network. Each scenario uses the same
+    replication seeds, ``seed + replication``, to match initial adopter sets.
+
+    The subsidy applies during steps ``[start_time, start_time +
+    subsidy_duration)``; the infrastructure shock occurs at ``start_time``.
+    All scenarios use ``policy_end = start_time + subsidy_duration`` as the
+    common reference point for measuring durability.
+
+    Per-run outcome measures:
+        success: Final adoption at step ``t`` is at least 0.5.
+        settling_time: First step from which adoption remains within 0.01 of
+            its final value through step ``t``.
+        transition_time: First step with adoption at least 0.9, or NaN if
+            adoption never reaches 0.9. A transition need not persist.
+        adoption_at_policy_end: Adoption at the common reference step.
+        durable_success: Adoption is at least 0.9 at ``policy_end`` and every
+            subsequent step through ``t``. This includes the baseline and
+            shock scenarios, although they have no subsidy to end.
+
+    Scenario cost proxies are subsidy intensity multiplied by its duration,
+    shock intensity, or zero for the baseline. These are not monetary costs
+    and are not directly comparable between policy mechanisms.
+
+    Arguments:
+        network (nx.Graph): The network on which to run the policy comparison simulation.
+        t (int): The total number of time steps for the simulation.
+        replications (int): The number of independent simulation replications to run.
+        initial_adoption (float): The initial fraction of adopted nodes in the network.
+        initial_infrastructure (float): The initial level of infrastructure in the network.
+        seed (int): Base random seed for reproducible, matched replications.
+        start_time (int): The time step at which the policy intervention starts.
+        subsidy_duration (int): Number of subsidy steps; also determines the
+            common reference step for post-policy durability.
+        subsidy_levels (tuple[float, ...]): The different levels of subsidy to be tested.
+        infrastructure_shock_levels (tuple[float, ...]): The different levels of infrastructure shock to be tested.
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame]: The trajectory and summary tables.
+            The trajectory table has one row per scenario, replication, and
+            step, with run-level outcomes repeated across that run's rows.
+            The summary table has one row per scenario, including mean and
+            population standard deviation of final adoption, probabilities of
+            success, ever reaching 0.9, and durable success, mean adoption at
+            the reference step, median settling time among successful runs,
+            and median first transition time among runs that reached 0.9.
+            Medians are NaN when no qualifying run exists.
+    """
     if replications < 1:
         raise ValueError("Replication count must be positive.")
     if not 0 <= start_time < t:
@@ -269,10 +338,12 @@ def run_policy_comparison(
             )
             settling_time = _settling_time(adoption)
             success = bool(adoption[-1] >= 0.5)
+            
+            # apart from success when the final adoption reaches at least 50%, calculate
+            # whether the adoption ever reached 90%, the time it took to do so and if it stayed
+            # this way after the last step (durable success)
             transition_steps = np.flatnonzero(adoption >= 0.9)
-            transition_time = (
-                int(transition_steps[0]) if transition_steps.size else np.nan
-            )
+            transition_time = int(transition_steps[0]) if transition_steps.size else np.nan
             adoption_at_policy_end = float(adoption[policy_end])
             durable_success = bool(
                 adoption_at_policy_end >= 0.9
@@ -297,7 +368,6 @@ def run_policy_comparison(
                 }
                 for step in range(t + 1)
             )
-
     trajectories = pd.DataFrame(trajectory_records)
     summary = _summarize_runs(trajectories, ["scenario", "policy", "intensity", "cost_proxy"])
     median_transitions = (
@@ -322,7 +392,5 @@ def run_policy_comparison(
     durability = per_run.groupby("scenario")["durable_success"].mean()
     policy_end_adoption = per_run.groupby("scenario")["adoption_at_policy_end"].mean()
     summary["durable_transition_probability"] = summary["scenario"].map(durability)
-    summary["mean_adoption_at_policy_end"] = summary["scenario"].map(
-        policy_end_adoption
-    )
+    summary["mean_adoption_at_policy_end"] = summary["scenario"].map(policy_end_adoption)
     return trajectories, summary

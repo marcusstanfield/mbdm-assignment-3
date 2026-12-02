@@ -31,6 +31,13 @@ def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     output_path = IMG_DIR / "figure1_baseline_tipping.png"
 
+    adoption_spacing = (
+        adoption_values[1] - adoption_values[0] if len(adoption_values) > 1 else 1.0
+    )
+    infrastructure_spacing = (
+        infrastructure_values[1] - infrastructure_values[0]
+        if len(infrastructure_values) > 1 else 1.0
+    )
     figure, axis = plt.subplots(figsize=(8, 6), constrained_layout=True)
     image = axis.imshow(
         heatmap,
@@ -40,12 +47,14 @@ def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
         vmin=0.0,
         vmax=1.0,
         extent=[
-            infrastructure_values.min(),
-            infrastructure_values.max(),
-            adoption_values.min(),
-            adoption_values.max(),
+            infrastructure_values[0] - infrastructure_spacing / 2,
+            infrastructure_values[-1] + infrastructure_spacing / 2,
+            adoption_values[0] - adoption_spacing / 2,
+            adoption_values[-1] + adoption_spacing / 2,
         ],
     )
+    axis.set_xlim(0.0, 1.0)
+    axis.set_ylim(0.0, 1.0)
     colorbar = figure.colorbar(image, ax=axis)
     colorbar.set_label("Mean final EV adoption fraction $X^*$")
     axis.set_xlabel("Initial infrastructure $I_0$")

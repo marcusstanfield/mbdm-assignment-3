@@ -6,49 +6,19 @@ from network.config import (
     INFRASTRUCTURE_FEEDBACK_SENSITIVITY,
     INFRASTRUCTURE_ADJUSTMENT_RATE
 )
-from network.seeding import (
-    choose_seed_set
-)
 
 
 def create_network(n: int) -> nx.Graph:
-    """
-    Creates the complete (fully connected) network of `n` nodes.
-
-    Parameters:
-        n (int): Number of nodes of the desired network. All pairs of distinct nodes have an edge that connects them.
-
-    Returns:
-        nx.Graph: Fully connected network.
-    """
     return nx.complete_graph(n, create_using=None)
 
+
 def calculate_coordination_payoff(i: float) -> float:
-    """
-    Calculates coordination payoff for adopting an EV, based on the fixed baseline coordination payoff,
-    infrastructure feedback sensitivity and current global level of charging infrastructure.
-
-    Parameters:
-        i (float): Current global level of the charging infrastructure.
-
-    Returns:
-        float: New value of the coordination payoff.
-    """
     if not 0.0 <= i <= 1.0:
         raise ValueError("Current global level of charging infrastructure must be in range [0, 1].")
     return BASELINE_COORDINATION_PAYOFF + INFRASTRUCTURE_FEEDBACK_SENSITIVITY * i
 
+
 def calculate_charging_infrastructure(i: float, x: float) -> float:
-    """
-    Calculates new value of the global charging infrastructure level.
-
-    Parameters:
-        i (float): Current global level of charging infrastructure.
-        x (float): Current aggregate fraction of EV adopters in the population.
-
-    Returns:
-        float: New value of the global charging infrastructure level.
-    """
     if not 0.0 <= i <= 1.0:
         raise ValueError("Current global level of charging infrastructure must be in range [0, 1].")
     if not 0.0 <= x <= 1.0:
@@ -109,7 +79,6 @@ def _simulate_step(
             node_to_index[int(neighbour)]
             for neighbour in network.neighbors(node)
         ]
-
         # Candidate iteration order is the agent itself followed by
         # neighbours. The strict update is used for unequal payoffs;
         # exact ties retain the first/highest candidate in this order.
@@ -151,7 +120,8 @@ def run_simulation(
     if payoff_subsidy is not None:
         start, end, amount = payoff_subsidy
         if not 0 <= start < end <= t:
-            raise ValueError("Payoff subsidy must satisfy 0 <= start < end <= t.")
+            raise ValueError("The start time must be non-negative and less than the end time, "
+                             "and the end time must be less than or equal to t.")
         if not np.isfinite(amount) or amount <= 0.0:
             raise ValueError("Payoff subsidy amount must be a positive finite number.")
     if infrastructure_shock is not None:
