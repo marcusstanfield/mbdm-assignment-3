@@ -1,3 +1,6 @@
+# NOTE: for now, this module is not used. I left it for the future possible inclusion of other seeding strategies in the analysis.
+
+
 from typing import Literal
 
 import networkx as nx
