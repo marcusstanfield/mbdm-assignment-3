@@ -12,21 +12,12 @@ from network.config import (
 
 
 def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
+    # topologies = ("Complete", "ER", "BA")
+    topologies = ("Complete",)
+    if set(sweep["topology"].unique()) != set(topologies):
+        raise ValueError(f"Baseline sweep must contain these topologies: {topologies}.")
     adoption_values = np.sort(sweep["initial_adoption"].unique())
     infrastructure_values = np.sort(sweep["initial_infrastructure"].unique())
-    heatmap = np.full(
-        (len(adoption_values), len(infrastructure_values)),
-        np.nan,
-        dtype=float,
-    )
-
-    adoption_lookup = {value: index for index, value in enumerate(adoption_values)}
-    infrastructure_lookup = {value: index for index, value in enumerate(infrastructure_values)}
-    for row in sweep.itertuples(index=False):
-        heatmap[
-            adoption_lookup[row.initial_adoption],
-            infrastructure_lookup[row.initial_infrastructure],
-        ] = row.mean_final_adoption
 
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     output_path = IMG_DIR / "figure1_baseline_tipping.png"
@@ -38,34 +29,48 @@ def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
         infrastructure_values[1] - infrastructure_values[0]
         if len(infrastructure_values) > 1 else 1.0
     )
-    figure, axis = plt.subplots(figsize=(8, 6), constrained_layout=True)
-    image = axis.imshow(
-        heatmap,
-        origin="lower",
-        aspect="auto",
-        cmap="viridis",
-        vmin=0.0,
-        vmax=1.0,
-        extent=[
-            infrastructure_values[0] - infrastructure_spacing / 2,
-            infrastructure_values[-1] + infrastructure_spacing / 2,
-            adoption_values[0] - adoption_spacing / 2,
-            adoption_values[-1] + adoption_spacing / 2,
-        ],
+    figure, axes = plt.subplots(
+        1, len(topologies), figsize=(5 * len(topologies), 5), sharex=True,
+        sharey=True, squeeze=False, constrained_layout=True,
     )
-    axis.set_xlim(0.0, 1.0)
-    axis.set_ylim(0.0, 1.0)
-    colorbar = figure.colorbar(image, ax=axis)
+    axes = axes[0]
+    for axis, topology in zip(axes, topologies):
+        heatmap = (
+            sweep[sweep["topology"] == topology]
+            .pivot(index="initial_adoption", columns="initial_infrastructure",
+                   values="mean_final_adoption")
+            .reindex(index=adoption_values, columns=infrastructure_values)
+        )
+        if heatmap.isna().any().any():
+            plt.close(figure)
+            raise ValueError(f"Incomplete baseline sweep for {topology}.")
+        image = axis.imshow(
+            heatmap.to_numpy(),
+            origin="lower",
+            aspect="auto",
+            cmap="viridis",
+            vmin=0.0,
+            vmax=1.0,
+            extent=[
+                infrastructure_values[0] - infrastructure_spacing / 2,
+                infrastructure_values[-1] + infrastructure_spacing / 2,
+                adoption_values[0] - adoption_spacing / 2,
+                adoption_values[-1] + adoption_spacing / 2,
+            ],
+        )
+        axis.set_xlim(0.0, 1.0)
+        axis.set_ylim(0.0, 1.0)
+        axis.set_xlabel("Initial infrastructure $I_0$")
+        axis.set_title(topology)
+    axes[0].set_ylabel("Initial EV adoption $X_0$")
+    colorbar = figure.colorbar(image, ax=axes)
     colorbar.set_label("Mean final EV adoption fraction $X^*$")
-    axis.set_xlabel("Initial infrastructure $I_0$")
-    axis.set_ylabel("Initial EV adoption $X_0$")
-    axis.set_title("Complete-network tipping landscape")
     infrastructure_line = np.linspace(0.0, 1.0, 101)
     threshold = BASELINE_STATUS_QUO_PAYOFF / (
         BASELINE_COORDINATION_PAYOFF
         + INFRASTRUCTURE_FEEDBACK_SENSITIVITY * infrastructure_line
     )
-    axis.plot(
+    axes[0].plot(
         infrastructure_line,
         threshold,
         color="silver",
@@ -73,7 +78,8 @@ def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
         linewidth=1.5,
         label="Instantaneous threshold",
     )
-    axis.legend(loc="upper right", framealpha=0.9)
+    axes[0].legend(loc="upper right", framealpha=0.9)
+    figure.suptitle("Baseline tipping landscape")
     figure.savefig(output_path, dpi=300)
     plt.close(figure)
     return output_path
@@ -165,5 +171,36 @@ def plot_policy_comparison(trajectories: pd.DataFrame) -> Path:
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     output_path = IMG_DIR / "figure3_policy_comparison.png"
     figure.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+    return output_path
+
+
+def plot_combined_policy_thresholds(summary: pd.DataFrame) -> Path:
+    """Plot empirical success probabilities for the combined policy grid."""
+    figure, axes = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
+    for axis, column, title in (
+        (axes[0], "success_probability", "Final adoption >= 50%"),
+        (axes[1], "durable_transition_probability", "Durable adoption >= 90%"),
+    ):
+        grid = summary.pivot(
+            index="subsidy_level", columns="infrastructure_shock_level", values=column
+        ).sort_index().sort_index(axis=1)
+        image = axis.imshow(grid.to_numpy(), origin="lower", aspect="auto",
+                            cmap="viridis", vmin=0.0, vmax=1.0)
+        axis.set_xticks(range(len(grid.columns)), labels=[f"{x:g}" for x in grid.columns])
+        axis.set_yticks(range(len(grid.index)), labels=[f"{x:g}" for x in grid.index])
+        axis.set_xlabel("Infrastructure shock")
+        axis.set_ylabel("Temporary subsidy")
+        axis.set_title(title)
+        for row in range(len(grid.index)):
+            for col in range(len(grid.columns)):
+                value = grid.iloc[row, col]
+                axis.text(col, row, f"{value:.0%}", ha="center", va="center",
+                          color="white" if value < 0.5 else "black")
+    figure.colorbar(image, ax=axes, label="Probability across replications")
+    figure.suptitle("Combined policy: empirical success landscape")
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = IMG_DIR / "figure4_combined_policy_thresholds.png"
+    figure.savefig(output_path, dpi=300)
     plt.close(figure)
     return output_path

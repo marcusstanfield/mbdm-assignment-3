@@ -1,8 +1,19 @@
+from collections.abc import Sequence
+
 import networkx as nx
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from network.simulation import create_network, run_simulation
+
+
+def _create_comparison_networks(n: int, seed: int) -> dict[str, nx.Graph]:
+    return {
+        "Complete": create_network(n),
+        "ER": nx.erdos_renyi_graph(n, p=0.03, seed=seed),
+        "BA": nx.barabasi_albert_graph(n, m=3, seed=seed),
+    }
 
 
 def run_baseline_system_analysis(
@@ -14,12 +25,11 @@ def run_baseline_system_analysis(
     seed: int = 42,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Runs a baseline sweep for initial adoption and infrastructure values. Initial adoption and infrastructure values are distributed evenly across the range [0, 1], and for every combination of these values, an ensemble of stochastic seeds is used to poll the initial adopters and simulate the adoption dynamics over fixed number of time steps `t`, one seed for each replication.
-    
-    For reproducibility and to ensure unique seeds for each replication, a deterministic seed is calculated based on the provided base seed `seed`, the grid indices and replication number.
+    Sweep initial adoption and infrastructure over the complete network.
+    Each grid cell and replication uses a deterministic seed.
 
     Arguments:
-        n (int): The number of nodes in the complete network on which the simulation is performed.
+        n (int): Number of nodes in each network (at least four).
         t (int): The number of time steps for the simulation.
         replications (int): The number of replications for each parameter combination.
         adoption_grid_size (int): The number of points in the initial adoption grid.
@@ -27,10 +37,11 @@ def run_baseline_system_analysis(
         seed (int, optional): Random seed for reproducibility.
 
     Returns:
-        tuple[pd.DataFrame, pd.DataFrame]: A tuple containing the sweep DataFrame and the ensemble DataFrame. The sweep DataFrame contains the average final adoption and infrastructure values for each combination of initial adoption and infrastructure values across the ensemble of replications. The ensemble DataFrame contains the results for each individual replication, including the initial conditions, replication number, seed, and final outcomes.
+        tuple[pd.DataFrame, pd.DataFrame]: Per-topology summary and per-run
+            results, both identified by the ``topology`` column.
     """
-    if n < 1:
-        raise ValueError("Number of nodes must be a positive integer.")
+    if n < 4:
+        raise ValueError("Network size must be at least four.")
     if t < 1:
         raise ValueError("Number of time steps must be a positive integer.")
     if replications < 1:
@@ -45,47 +56,52 @@ def run_baseline_system_analysis(
     rows: list[dict] = []
     ensemble_records: list[dict] = []
     
-    network = create_network(n)
-    for adoption_index, initial_adoption in enumerate(adoption_grid):
-        for infrastructure_index, initial_infrastructure in enumerate(infrastructure_grid):
-            final_adoptions = []
-            final_infrastructures = []
-            for replication in range(replications):
-                # calculate deterministic seed for each replication
-                _seed = seed + (
-                    adoption_index * infrastructure_grid_size + infrastructure_index
-                ) * replications + replication
-                adoption_history, infrastructure_history = run_simulation(
-                    network=network,
-                    t=t,
-                    seed=_seed,
-                    initial_adoption=float(initial_adoption),
-                    initial_infrastructure=float(initial_infrastructure),
-                )
-                final_adoption = float(adoption_history[-1])
-                final_infrastructure = float(infrastructure_history[-1])
-                final_adoptions.append(final_adoption)
-                final_infrastructures.append(final_infrastructure)
-                ensemble_records.append(
+    # workaround for now, cause for all 3 network types it takes a lot of time
+    # networks = _create_comparison_networks(n, seed)
+    networks = {"Complete": create_network(n)}
+    for network_name, network in networks.items():
+        for adoption_index, initial_adoption in enumerate(adoption_grid):
+            for infrastructure_index, initial_infrastructure in enumerate(infrastructure_grid):
+                final_adoptions = []
+                final_infrastructures = []
+                for replication in range(replications):
+                    # calculate deterministic seed for each replication
+                    _seed = seed + (
+                        adoption_index * infrastructure_grid_size + infrastructure_index
+                    ) * replications + replication
+                    adoption_history, infrastructure_history = run_simulation(
+                        network=network,
+                        t=t,
+                        seed=_seed,
+                        initial_adoption=float(initial_adoption),
+                        initial_infrastructure=float(initial_infrastructure),
+                    )
+                    final_adoption = float(adoption_history[-1])
+                    final_infrastructure = float(infrastructure_history[-1])
+                    final_adoptions.append(final_adoption)
+                    final_infrastructures.append(final_infrastructure)
+                    ensemble_records.append(
+                        {
+                            "topology": network_name,
+                            "initial_adoption": float(initial_adoption),
+                            "initial_infrastructure": float(initial_infrastructure),
+                            "replication": replication,
+                            "seed": _seed,
+                            "final_adoption": final_adoption,
+                            "final_infrastructure": float(infrastructure_history[-1]),
+                        }
+                    )
+                rows.append(
                     {
+                        "topology": network_name,
                         "initial_adoption": float(initial_adoption),
                         "initial_infrastructure": float(initial_infrastructure),
-                        "replication": replication,
-                        "seed": _seed,
-                        "final_adoption": final_adoption,
-                        "final_infrastructure": float(infrastructure_history[-1]),
+                        "mean_final_adoption": float(np.mean(final_adoptions)),
+                        "std_final_adoption": float(np.std(final_adoptions)),
+                        "mean_final_infrastructure": float(np.mean(final_infrastructures)),
+                        "std_final_infrastructure": float(np.std(final_infrastructures)),
                     }
                 )
-            rows.append(
-                {
-                    "initial_adoption": float(initial_adoption),
-                    "initial_infrastructure": float(initial_infrastructure),
-                    "mean_final_adoption": float(np.mean(final_adoptions)),
-                    "std_final_adoption": float(np.std(final_adoptions)),
-                    "mean_final_infrastructure": float(np.mean(final_infrastructures)),
-                    "std_final_infrastructure": float(np.std(final_infrastructures)),
-                }
-            )
     sweep = pd.DataFrame(rows)
     ensemble = pd.DataFrame(ensemble_records)
 
@@ -164,11 +180,7 @@ def run_network_structure_analysis(
     if not 0.0 <= initial_infrastructure <= 1.0:
         raise ValueError("Initial infrastructure must be in range [0, 1].")
 
-    networks = {
-        "Complete": create_network(n),
-        "ER": nx.erdos_renyi_graph(n, p=0.03, seed=seed),
-        "BA": nx.barabasi_albert_graph(n, m=3, seed=seed),
-    }
+    networks = _create_comparison_networks(n, seed)
     trajectory_records: list[dict] = []
     metadata_records: list[dict] = []
     for name, network in networks.items():
@@ -221,9 +233,10 @@ def run_policy_comparison(
     initial_adoption: float,
     initial_infrastructure: float,
     seed: int,
-    start_time: int,
+    subsidy_start_time: int,
     subsidy_duration: int,
     subsidy_levels: tuple[float, ...],
+    infrastructure_shock_start_time: int,
     infrastructure_shock_levels: tuple[float, ...],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
@@ -231,9 +244,9 @@ def run_policy_comparison(
     infrastructure shocks on the same network. Each scenario uses the same
     replication seeds, ``seed + replication``, to match initial adopter sets.
 
-    The subsidy applies during steps ``[start_time, start_time +
-    subsidy_duration)``; the infrastructure shock occurs at ``start_time``.
-    All scenarios use ``policy_end = start_time + subsidy_duration`` as the
+    The subsidy applies during steps ``[subsidy_start_time, subsidy_start_time +
+    subsidy_duration)``; the infrastructure shock occurs at ``infrastructure_shock_start_time``.
+    All scenarios use ``policy_end = subsidy_start_time + subsidy_duration`` as the
     common reference point for measuring durability.
 
     Per-run outcome measures:
@@ -258,10 +271,16 @@ def run_policy_comparison(
         initial_adoption (float): The initial fraction of adopted nodes in the network.
         initial_infrastructure (float): The initial level of infrastructure in the network.
         seed (int): Base random seed for reproducible, matched replications.
-        start_time (int): The time step at which the policy intervention starts.
+        subsidy_start_time (int): The time step at which the subsidy starts.
+        subsidy_duration (int): The duration of the subsidy.
+        subsidy_levels (tuple[float, ...]): The levels of the subsidy to test.
+        infrastructure_shock_start_time (int): The time step at which the infrastructure shock occurs.
+        infrastructure_shock_levels (tuple[float, ...]): The levels of the infrastructure shock to test.
+        subsidy_start_time (int): The time step at which the subsidy starts.
         subsidy_duration (int): Number of subsidy steps; also determines the
             common reference step for post-policy durability.
         subsidy_levels (tuple[float, ...]): The different levels of subsidy to be tested.
+        infrastructure_shock_start_time (int): The time step at which the infrastructure shock occurs.
         infrastructure_shock_levels (tuple[float, ...]): The different levels of infrastructure shock to be tested.
 
     Returns:
@@ -277,16 +296,15 @@ def run_policy_comparison(
     """
     if replications < 1:
         raise ValueError("Replication count must be positive.")
-    if not 0 <= start_time < t:
-        raise ValueError("Intervention start time must be in range [0, t).")
-    if subsidy_duration < 1 or start_time + subsidy_duration > t:
+    if not 0 <= subsidy_start_time < t:
+        raise ValueError("Subsidy start time must be in range [0, t).")
+    if subsidy_duration < 1 or subsidy_start_time + subsidy_duration > t:
         raise ValueError("Subsidy duration must fit within the simulation horizon.")
     if any(not np.isfinite(level) or level <= 0.0 for level in subsidy_levels):
         raise ValueError("Subsidy levels must be positive finite numbers.")
-    if any(
-        not np.isfinite(level) or level <= 0.0
-        for level in infrastructure_shock_levels
-    ):
+    if not 0 <= infrastructure_shock_start_time < t:
+        raise ValueError("Infrastructure shock start time must be in range [0, t).")
+    if any(not np.isfinite(level) or level <= 0.0 for level in infrastructure_shock_levels):
         raise ValueError("Infrastructure shock levels must be positive finite numbers.")
 
     scenarios: list[dict] = [
@@ -305,7 +323,7 @@ def run_policy_comparison(
             "policy": "Temporary payoff subsidy",
             "intensity": level,
             "cost_proxy": level * subsidy_duration,
-            "payoff_subsidy": (start_time, start_time + subsidy_duration, level),
+            "payoff_subsidy": (subsidy_start_time, subsidy_start_time + subsidy_duration, level),
             "infrastructure_shock": None,
         }
         for level in subsidy_levels
@@ -317,13 +335,13 @@ def run_policy_comparison(
             "intensity": level,
             "cost_proxy": level,
             "payoff_subsidy": None,
-            "infrastructure_shock": (start_time, level),
+            "infrastructure_shock": (infrastructure_shock_start_time, level),
         }
         for level in infrastructure_shock_levels
     )
 
     trajectory_records: list[dict] = []
-    policy_end = min(start_time + subsidy_duration, t)
+    policy_end = min(subsidy_start_time + subsidy_duration, t)
     for scenario in scenarios:
         for replication in range(replications):
             _seed = seed + replication
@@ -394,3 +412,82 @@ def run_policy_comparison(
     summary["durable_transition_probability"] = summary["scenario"].map(durability)
     summary["mean_adoption_at_policy_end"] = summary["scenario"].map(policy_end_adoption)
     return trajectories, summary
+
+
+def run_combined_policy_threshold_analysis(
+    network: nx.Graph,
+    t: int,
+    replications: int,
+    initial_adoption: float,
+    initial_infrastructure: float,
+    seed: int,
+    subsidy_start_time: int,
+    subsidy_duration: int,
+    subsidy_levels: Sequence[float] | npt.NDArray[np.float64],
+    infrastructure_shock_start_time: int,
+    infrastructure_shock_levels: Sequence[float] | npt.NDArray[np.float64],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Sweep both policies together, including zero-strength controls.
+
+    Seeds are matched across the grid. Success means final adoption >= 0.5;
+    durable success means adoption stays >= 0.9 from the subsidy end through t.
+    The returned tables contain one row per run and one per grid cell.
+    """
+    if replications < 1:
+        raise ValueError("Replication count must be positive.")
+    if not 0 <= subsidy_start_time < t:
+        raise ValueError("Intervention start time must be in range [0, t).")
+    if subsidy_duration < 1 or subsidy_start_time + subsidy_duration > t:
+        raise ValueError("Subsidy duration must fit within the simulation horizon.")
+    if not 0 <= infrastructure_shock_start_time < t:
+        raise ValueError("Infrastructure shock start time must be in range [0, t).")
+    for levels in (subsidy_levels, infrastructure_shock_levels):
+        if len(levels) == 0 or any(not np.isfinite(level) or level < 0 for level in levels):
+            raise ValueError("Policy levels must be nonempty and nonnegative finite numbers.")
+        if len(set(levels)) != len(levels):
+            raise ValueError("Policy levels must not contain duplicates.")
+
+    records: list[dict] = []
+    policy_end = subsidy_start_time + subsidy_duration
+    for subsidy in subsidy_levels:
+        for shock in infrastructure_shock_levels:
+            for replication in range(replications):
+                run_seed = seed + replication
+                adoption, infrastructure = run_simulation(
+                    network=network,
+                    t=t,
+                    seed=run_seed,
+                    initial_adoption=initial_adoption,
+                    initial_infrastructure=initial_infrastructure,
+                    payoff_subsidy=(
+                        (subsidy_start_time, policy_end, subsidy) if subsidy > 0 else None
+                    ),
+                    infrastructure_shock=(infrastructure_shock_start_time, shock) if shock > 0 else None,
+                )
+                records.append(
+                    {
+                        "subsidy_level": subsidy,
+                        "infrastructure_shock_level": shock,
+                        "replication": replication,
+                        "seed": run_seed,
+                        "final_adoption": float(adoption[-1]),
+                        "final_infrastructure": float(infrastructure[-1]),
+                        "adoption_at_policy_end": float(adoption[policy_end]),
+                        "success": bool(adoption[-1] >= 0.5),
+                        "durable_success": bool(np.all(adoption[policy_end:] >= 0.9)),
+                    }
+                )
+
+    runs = pd.DataFrame(records)
+    summary = (
+        runs.groupby(["subsidy_level", "infrastructure_shock_level"], as_index=False)
+        .agg(
+            replications=("replication", "size"),
+            success_probability=("success", "mean"),
+            durable_transition_probability=("durable_success", "mean"),
+            mean_final_adoption=("final_adoption", "mean"),
+            std_final_adoption=("final_adoption", lambda values: values.std(ddof=0)),
+            mean_adoption_at_policy_end=("adoption_at_policy_end", "mean"),
+        )
+    )
+    return runs, summary

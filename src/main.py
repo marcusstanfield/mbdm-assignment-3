@@ -10,12 +10,15 @@ from network.config import (
     PART2_INITIAL_ADOPTION,
     PART2_INITIAL_INFRASTRUCTURE,
     POLICY_ENSEMBLE_SIZE,
-    POLICY_INFRASTRUCTURE_SHOCK_LEVELS,
     POLICY_INITIAL_ADOPTION,
     POLICY_INITIAL_INFRASTRUCTURE,
-    POLICY_START_TIME,
-    POLICY_SUBSIDY_DURATION,
-    POLICY_SUBSIDY_LEVELS,
+    SUBSIDY_START_TIME,
+    SUBSIDY_DURATION,
+    SUBSIDY_LEVELS,
+    INFRASTRUCTURE_SHOCK_START_TIME,
+    INFRASTRUCTURE_SHOCK_LEVELS,
+    POLICY_THRESHOLD_SUBSIDY_LEVELS,
+    POLICY_THRESHOLD_INFRASTRUCTURE_SHOCK_LEVELS,
     RANDOM_SEED,
     RESULTS_DIR,
     CSV_DIR,
@@ -25,11 +28,13 @@ from network.experiments import (
     run_baseline_system_analysis,
     run_network_structure_analysis,
     run_policy_comparison,
+    run_combined_policy_threshold_analysis,
 )
 from network.plots import (
     plot_baseline_heatmap,
     plot_network_comparison,
     plot_policy_comparison,
+    plot_combined_policy_thresholds,
 )
 
 def main():
@@ -69,23 +74,44 @@ def main():
     print(f"Saved Figure 2 to {network_figure}")
 
     # part 3: policy intervention design and evaluation
+    policy_network = nx.barabasi_albert_graph(N, m=3, seed=RANDOM_SEED)
     policy_trajectories, policy_summary = run_policy_comparison(
-        network=nx.barabasi_albert_graph(N, m=3, seed=RANDOM_SEED),
+        network=policy_network,
         t=T,
         replications=POLICY_ENSEMBLE_SIZE,
         initial_adoption=POLICY_INITIAL_ADOPTION,
         initial_infrastructure=POLICY_INITIAL_INFRASTRUCTURE,
         seed=RANDOM_SEED,
-        start_time=POLICY_START_TIME,
-        subsidy_duration=POLICY_SUBSIDY_DURATION,
-        subsidy_levels=POLICY_SUBSIDY_LEVELS,
-        infrastructure_shock_levels=POLICY_INFRASTRUCTURE_SHOCK_LEVELS,
+        subsidy_start_time=SUBSIDY_START_TIME,
+        subsidy_duration=SUBSIDY_DURATION,
+        subsidy_levels=SUBSIDY_LEVELS,
+        infrastructure_shock_start_time=INFRASTRUCTURE_SHOCK_START_TIME,
+        infrastructure_shock_levels=INFRASTRUCTURE_SHOCK_LEVELS,
     )
     policy_trajectories.to_csv(CSV_DIR / "policy_trajectories.csv", index=False)
     policy_summary.to_csv(CSV_DIR / "policy_summary.csv", index=False)
     policy_figure = plot_policy_comparison(policy_trajectories)
     print("Completed policy intervention analysis.")
     print(f"Saved Figure 3 to {policy_figure}")
+
+    combined_runs, combined_summary = run_combined_policy_threshold_analysis(
+        network=policy_network,
+        t=T,
+        replications=POLICY_ENSEMBLE_SIZE,
+        initial_adoption=POLICY_INITIAL_ADOPTION,
+        initial_infrastructure=POLICY_INITIAL_INFRASTRUCTURE,
+        seed=RANDOM_SEED,
+        subsidy_start_time=SUBSIDY_START_TIME,
+        subsidy_duration=SUBSIDY_DURATION,
+        subsidy_levels=POLICY_THRESHOLD_SUBSIDY_LEVELS,
+        infrastructure_shock_start_time=INFRASTRUCTURE_SHOCK_START_TIME,
+        infrastructure_shock_levels=POLICY_THRESHOLD_INFRASTRUCTURE_SHOCK_LEVELS,
+    )
+    combined_runs.to_csv(CSV_DIR / "combined_policy_runs.csv", index=False)
+    combined_summary.to_csv(CSV_DIR / "combined_policy_summary.csv", index=False)
+    combined_figure = plot_combined_policy_thresholds(combined_summary)
+    print(f"Completed combined policy threshold analysis: {len(combined_summary)} combinations.")
+    print(f"Saved Figure 4 to {combined_figure}")
 
 if __name__ == "__main__":
     main()

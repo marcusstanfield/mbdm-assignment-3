@@ -1,6 +1,8 @@
 .vscode/
 .venv/
-tests/
+tests/*
+!tests/test_combined_policy.py
+!tests/test_baseline_networks.py
 results/
 /*.pdf
 
