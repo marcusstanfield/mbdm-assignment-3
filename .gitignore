@@ -1,9 +1,12 @@
 .vscode/
 .venv/
-tests/*
 !tests/test_combined_policy.py
 !tests/test_baseline_networks.py
+!tests/test_main_timing.py
+!tests/test_separate_policy.py
+!tests/test_infrastructure_injection.py
 results/
+tests/
 /*.pdf
 
 # Byte-compiled / optimized / DLL files

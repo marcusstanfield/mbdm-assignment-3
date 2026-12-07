@@ -12,8 +12,8 @@ from network.config import (
 
 
 def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
-    # topologies = ("Complete", "ER", "BA")
-    topologies = ("Complete",)
+    topologies = ("Complete", "ER", "BA")
+    # topologies = ("Complete",)
     if set(sweep["topology"].unique()) != set(topologies):
         raise ValueError(f"Baseline sweep must contain these topologies: {topologies}.")
     adoption_values = np.sort(sweep["initial_adoption"].unique())
@@ -183,13 +183,13 @@ def plot_combined_policy_thresholds(summary: pd.DataFrame) -> Path:
         (axes[1], "durable_transition_probability", "Durable adoption >= 90%"),
     ):
         grid = summary.pivot(
-            index="subsidy_level", columns="infrastructure_shock_level", values=column
+            index="subsidy_level", columns="infrastructure_increment_level", values=column
         ).sort_index().sort_index(axis=1)
         image = axis.imshow(grid.to_numpy(), origin="lower", aspect="auto",
                             cmap="viridis", vmin=0.0, vmax=1.0)
         axis.set_xticks(range(len(grid.columns)), labels=[f"{x:g}" for x in grid.columns])
         axis.set_yticks(range(len(grid.index)), labels=[f"{x:g}" for x in grid.index])
-        axis.set_xlabel("Infrastructure shock")
+        axis.set_xlabel("Infrastructure addition per step")
         axis.set_ylabel("Temporary subsidy")
         axis.set_title(title)
         for row in range(len(grid.index)):
@@ -201,6 +201,49 @@ def plot_combined_policy_thresholds(summary: pd.DataFrame) -> Path:
     figure.suptitle("Combined policy: empirical success landscape")
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     output_path = IMG_DIR / "figure4_combined_policy_thresholds.png"
+    figure.savefig(output_path, dpi=300)
+    plt.close(figure)
+    return output_path
+
+
+def plot_separate_policy_thresholds(runs: pd.DataFrame) -> Path:
+    """Plot every replication's final adoption at each policy intensity."""
+    baseline = runs[runs["policy"] == "Baseline"]
+    if baseline.empty:
+        raise ValueError("Expected baseline runs in the policy threshold results.")
+    figure, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True,
+                                constrained_layout=True)
+    for axis, policy, title in (
+        (axes[0], "Temporary payoff subsidy", "Temporary payoff subsidy"),
+        (axes[1], "Infrastructure capital shock", "Infrastructure shock"),
+    ):
+        policy_runs = runs[runs["policy"] == policy]
+        if policy_runs.empty:
+            plt.close(figure)
+            raise ValueError(f"No runs found for {policy}.")
+        points = pd.concat([baseline, policy_runs])
+        intensities = sorted(points["intensity"].unique())
+        for position, intensity in enumerate(intensities):
+            values = (
+                points[points["intensity"] == intensity]
+                .sort_values("replication")["final_adoption"]
+                .to_numpy(dtype=float)
+            )
+            offsets = np.linspace(-0.3, 0.3, len(values)) if len(values) > 1 else [0]
+            axis.scatter(position + np.asarray(offsets), values, s=12, alpha=0.45,
+                         color="#2474A6", linewidths=0)
+        axis.axhline(0.5, color="#666666", linestyle="--", linewidth=1,
+                     label="50% adoption reference")
+        axis.set_xticks(range(len(intensities)), labels=[f"{level:g}" for level in intensities])
+        axis.set_title(title)
+        axis.set_xlabel("Policy intensity (0 = baseline)")
+        axis.set_ylim(-0.02, 1.02)
+        axis.grid(alpha=0.2)
+    axes[0].set_ylabel("Final EV adoption fraction")
+    axes[1].legend(loc="best")
+    figure.suptitle("Final adoption by policy intensity (one point per replication)")
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = IMG_DIR / "figure5_separate_policy_thresholds.png"
     figure.savefig(output_path, dpi=300)
     plt.close(figure)
     return output_path

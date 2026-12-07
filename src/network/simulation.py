@@ -99,6 +99,7 @@ def run_simulation(
     initial_infrastructure: float = 0.0,
     payoff_subsidy: tuple[int, int, float] | None = None,
     infrastructure_shock: tuple[int, float] | None = None,
+    infrastructure_injection: tuple[int, int, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Main simulation loop for the EV adoption simulation.
@@ -107,7 +108,9 @@ def run_simulation(
     at time 0 through time ``t``. The final adoption fraction is therefore at
     index ``t``. Infrastructure and strategies are updated from the same
     current-step state. An infrastructure shock is reflected in the history
-    at the step when it is applied.
+    at the step when it is applied. An infrastructure injection adds the same
+    amount before payoffs on every step in its half-open interval [start, end);
+    each addition is capped at 1 and reflected in that step's history.
     """
     if network.number_of_nodes() == 0:
         raise ValueError("Network must contain at least one node.")
@@ -132,6 +135,12 @@ def run_simulation(
             raise ValueError(
                 "Infrastructure shock amount must be a positive finite number."
             )
+    if infrastructure_injection is not None:
+        start, end, amount = infrastructure_injection
+        if not 0 <= start < end <= t:
+            raise ValueError("Infrastructure injection interval must fit within [0, t].")
+        if not np.isfinite(amount) or amount <= 0.0:
+            raise ValueError("Infrastructure injection amount must be a positive finite number.")
 
     # choose initial adopters
     rng = np.random.default_rng(seed)
@@ -153,6 +162,10 @@ def run_simulation(
     for step in range(t):
         if infrastructure_shock is not None and step == infrastructure_shock[0]:
             infrastructure = min(1.0, infrastructure + infrastructure_shock[1])
+            infrastructure_history[step] = infrastructure
+
+        if infrastructure_injection is not None and infrastructure_injection[0] <= step < infrastructure_injection[1]:
+            infrastructure = min(1.0, infrastructure + infrastructure_injection[2])
             infrastructure_history[step] = infrastructure
 
         coordination_payoff = calculate_coordination_payoff(infrastructure)

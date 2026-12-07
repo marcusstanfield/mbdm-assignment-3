@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from pathlib import Path
 
 import networkx as nx
 import numpy as np
@@ -14,6 +15,25 @@ def _create_comparison_networks(n: int, seed: int) -> dict[str, nx.Graph]:
         "ER": nx.erdos_renyi_graph(n, p=0.03, seed=seed),
         "BA": nx.barabasi_albert_graph(n, m=3, seed=seed),
     }
+
+
+def export_networks_for_gephi(n: int, output_dir: Path, seed: int,) -> None:
+    """Export the comparison networks as Gephi node and undirected edge CSVs."""
+    if n < 4:
+        raise ValueError("Network size must be at least four.")
+    networks = _create_comparison_networks(n, seed)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name, network in networks.items():
+        nodes = pd.DataFrame(
+            ((node, str(node)) for node in sorted(network.nodes())),
+            columns=["Id", "Label"],
+        )
+        edges = pd.DataFrame(
+            ((source, target, "Undirected") for source, target in network.edges()),
+            columns=["Source", "Target", "Type"],
+        )
+        nodes.to_csv(output_dir / f"{name.lower()}_nodes.csv", index=False)
+        edges.to_csv(output_dir / f"{name.lower()}_edges.csv", index=False)
 
 
 def run_baseline_system_analysis(
@@ -57,8 +77,8 @@ def run_baseline_system_analysis(
     ensemble_records: list[dict] = []
     
     # workaround for now, cause for all 3 network types it takes a lot of time
-    # networks = _create_comparison_networks(n, seed)
-    networks = {"Complete": create_network(n)}
+    networks = _create_comparison_networks(n, seed)
+    # networks = {"Complete": create_network(n)}
     for network_name, network in networks.items():
         for adoption_index, initial_adoption in enumerate(adoption_grid):
             for infrastructure_index, initial_infrastructure in enumerate(infrastructure_grid):
@@ -414,7 +434,7 @@ def run_policy_comparison(
     return trajectories, summary
 
 
-def run_combined_policy_threshold_analysis(
+def run_separate_policy_threshold_analysis(
     network: nx.Graph,
     t: int,
     replications: int,
@@ -427,10 +447,97 @@ def run_combined_policy_threshold_analysis(
     infrastructure_shock_start_time: int,
     infrastructure_shock_levels: Sequence[float] | npt.NDArray[np.float64],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Sweep both policies together, including zero-strength controls.
+    """Sweep policies individually with an unforced, matched-seed baseline.
+
+    The runs table retains each replication's final adoption; the summary
+    describes its distribution for each scenario. Durable adoption in the runs
+    table is measured from the subsidy end for subsidy and baseline runs, and
+    from the step after the shock for shock runs.
+    """
+    for levels in (subsidy_levels, infrastructure_shock_levels):
+        labels = [f"{level:.2f}" for level in levels]
+        if not labels or len(set(labels)) != len(labels):
+            raise ValueError("Policy levels must be nonempty and distinct to two decimal places.")
+
+    trajectories, _ = run_policy_comparison(
+        network=network,
+        t=t,
+        replications=replications,
+        initial_adoption=initial_adoption,
+        initial_infrastructure=initial_infrastructure,
+        seed=seed,
+        subsidy_start_time=subsidy_start_time,
+        subsidy_duration=subsidy_duration,
+        subsidy_levels=tuple(subsidy_levels),
+        infrastructure_shock_start_time=infrastructure_shock_start_time,
+        infrastructure_shock_levels=tuple(infrastructure_shock_levels),
+    )
+    reference_steps = {
+        "Baseline": subsidy_start_time + subsidy_duration,
+        "Temporary payoff subsidy": subsidy_start_time + subsidy_duration,
+        "Infrastructure capital shock": infrastructure_shock_start_time + 1,
+    }
+    trajectories["reference_step"] = trajectories["policy"].map(reference_steps)
+    reference = trajectories[trajectories["step"] == trajectories["reference_step"]]
+    minimum = (
+        trajectories[trajectories["step"] >= trajectories["reference_step"]]
+        .groupby(["scenario", "replication"])["adoption"]
+        .min()
+        .rename("minimum_adoption_after_reference")
+    )
+    runs = (
+        trajectories[trajectories["step"] == t]
+        .drop(columns=["step", "adoption_at_policy_end", "durable_success"])
+        .merge(
+            reference[["scenario", "replication", "adoption"]].rename(
+                columns={"adoption": "adoption_at_reference"}
+            ),
+            on=["scenario", "replication"],
+            validate="one_to_one",
+        )
+        .merge(minimum, on=["scenario", "replication"], validate="one_to_one")
+        .rename(columns={"adoption": "final_adoption", "infrastructure": "final_infrastructure"})
+    )
+    runs["durable_success"] = runs["minimum_adoption_after_reference"] >= 0.9
+    summary = (
+        runs.groupby(
+            ["scenario", "policy", "intensity", "cost_proxy", "reference_step"],
+            sort=False,
+            as_index=False,
+        )
+        .agg(
+            replications=("final_adoption", "size"),
+            mean_final_adoption=("final_adoption", "mean"),
+            std_final_adoption=("final_adoption", lambda values: values.std(ddof=0)),
+            min_final_adoption=("final_adoption", "min"),
+            q25_final_adoption=("final_adoption", lambda values: values.quantile(0.25)),
+            median_final_adoption=("final_adoption", "median"),
+            q75_final_adoption=("final_adoption", lambda values: values.quantile(0.75)),
+            max_final_adoption=("final_adoption", "max"),
+        )
+    )
+    return runs, summary
+
+
+def run_combined_policy_threshold_analysis(
+    network: nx.Graph,
+    t: int,
+    replications: int,
+    initial_adoption: float,
+    initial_infrastructure: float,
+    seed: int,
+    subsidy_start_time: int,
+    subsidy_duration: int,
+    subsidy_levels: Sequence[float] | npt.NDArray[np.float64],
+    infrastructure_start_time: int,
+    infrastructure_duration: int,
+    infrastructure_increment_levels: Sequence[float] | npt.NDArray[np.float64],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Sweep a subsidy and repeated infrastructure additions together.
 
     Seeds are matched across the grid. Success means final adoption >= 0.5;
-    durable success means adoption stays >= 0.9 from the subsidy end through t.
+    durable success means adoption stays >= 0.9 from the end of both policy
+    windows through t. Zero intensity disables that policy.
     The returned tables contain one row per run and one per grid cell.
     """
     if replications < 1:
@@ -439,18 +546,22 @@ def run_combined_policy_threshold_analysis(
         raise ValueError("Intervention start time must be in range [0, t).")
     if subsidy_duration < 1 or subsidy_start_time + subsidy_duration > t:
         raise ValueError("Subsidy duration must fit within the simulation horizon.")
-    if not 0 <= infrastructure_shock_start_time < t:
-        raise ValueError("Infrastructure shock start time must be in range [0, t).")
-    for levels in (subsidy_levels, infrastructure_shock_levels):
+    if not 0 <= infrastructure_start_time < t:
+        raise ValueError("Infrastructure start time must be in range [0, t).")
+    if infrastructure_duration < 1 or infrastructure_start_time + infrastructure_duration > t:
+        raise ValueError("Infrastructure duration must fit within the simulation horizon.")
+    for levels in (subsidy_levels, infrastructure_increment_levels):
         if len(levels) == 0 or any(not np.isfinite(level) or level < 0 for level in levels):
             raise ValueError("Policy levels must be nonempty and nonnegative finite numbers.")
         if len(set(levels)) != len(levels):
             raise ValueError("Policy levels must not contain duplicates.")
 
     records: list[dict] = []
-    policy_end = subsidy_start_time + subsidy_duration
+    subsidy_end = subsidy_start_time + subsidy_duration
+    infrastructure_end = infrastructure_start_time + infrastructure_duration
+    policy_end = max(subsidy_end, infrastructure_end)
     for subsidy in subsidy_levels:
-        for shock in infrastructure_shock_levels:
+        for increment in infrastructure_increment_levels:
             for replication in range(replications):
                 run_seed = seed + replication
                 adoption, infrastructure = run_simulation(
@@ -460,14 +571,18 @@ def run_combined_policy_threshold_analysis(
                     initial_adoption=initial_adoption,
                     initial_infrastructure=initial_infrastructure,
                     payoff_subsidy=(
-                        (subsidy_start_time, policy_end, subsidy) if subsidy > 0 else None
+                        (subsidy_start_time, subsidy_end, subsidy) if subsidy > 0 else None
                     ),
-                    infrastructure_shock=(infrastructure_shock_start_time, shock) if shock > 0 else None,
+                    infrastructure_injection=(
+                        (infrastructure_start_time, infrastructure_end, increment)
+                        if increment > 0 else None
+                    ),
                 )
                 records.append(
                     {
                         "subsidy_level": subsidy,
-                        "infrastructure_shock_level": shock,
+                        "infrastructure_increment_level": increment,
+                        "policy_end": policy_end,
                         "replication": replication,
                         "seed": run_seed,
                         "final_adoption": float(adoption[-1]),
@@ -480,7 +595,7 @@ def run_combined_policy_threshold_analysis(
 
     runs = pd.DataFrame(records)
     summary = (
-        runs.groupby(["subsidy_level", "infrastructure_shock_level"], as_index=False)
+        runs.groupby(["subsidy_level", "infrastructure_increment_level", "policy_end"], as_index=False)
         .agg(
             replications=("replication", "size"),
             success_probability=("success", "mean"),
