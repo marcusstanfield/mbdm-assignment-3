@@ -1,6 +1,7 @@
 from time import perf_counter
 
 import networkx as nx
+import pandas as pd
 
 from network.config import (
     N,
@@ -34,14 +35,13 @@ from network.config import (
     PART4_INFRASTRUCTURE_START_TIME,
     PART4_INFRASTRUCTURE_DURATION,
 )
+from network.export import export_networks_for_gephi
 from network.experiments import (
-    
-    export_networks_for_gephi,
     run_baseline_system_analysis,
     run_network_structure_analysis,
     run_policy_comparison,
     run_combined_policy_threshold_analysis,
-    run_separate_policy_threshold_analysis,
+    summarize_separate_policy_trajectories,
 )
 from network.plots import (
     plot_baseline_heatmap,
@@ -49,13 +49,21 @@ from network.plots import (
     plot_policy_comparison,
     plot_combined_policy_thresholds,
     plot_separate_policy_thresholds,
+    plot_network_distributions,
+    plot_network_phase,
+    plot_policy_success,
+    plot_policy_paired_changes,
+    plot_combined_response,
+    plot_combined_paired_changes,
+    plot_separate_policy_success,
+    plot_separate_transition_times,
 )
+
 
 def main():
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     CSV_DIR.mkdir(parents=True, exist_ok=True)
     IMG_DIR.mkdir(parents=True, exist_ok=True)
-
     export_networks_for_gephi(
         n=N,
         output_dir=CSV_DIR / "gephi",
@@ -63,22 +71,22 @@ def main():
     )
     print(f"Saved Gephi network tables to {CSV_DIR / 'gephi'}")
 
-    # # part 1: baseline system analysis
-    # start = perf_counter()
-    # sweep, ensemble = run_baseline_system_analysis(
-    #     n=N,
-    #     t=T,
-    #     replications=BASELINE_ENSEMBLE_SIZE,
-    #     adoption_grid_size=BASELINE_INITIAL_ADOPTION_GRID,
-    #     infrastructure_grid_size=BASELINE_INITIAL_INFRASTRUCTURE_GRID,
-    #     seed=RANDOM_SEED
-    # )
-    # sweep.to_csv(CSV_DIR / "baseline_sweep.csv", index=False)
-    # ensemble.to_csv(CSV_DIR / "baseline_ensemble.csv", index=False)
-    # figure_path = plot_baseline_heatmap(sweep)
-    # print(f"Completed baseline system analysis: {len(sweep)} parameter combinations "
-    #       f"in {perf_counter() - start:.2f} seconds.")
-    # print(f"Saved Figure 1 to {figure_path}")
+    # part 1: baseline system analysis
+    start = perf_counter()
+    sweep, ensemble = run_baseline_system_analysis(
+        n=N,
+        t=T,
+        replications=BASELINE_ENSEMBLE_SIZE,
+        adoption_grid_size=BASELINE_INITIAL_ADOPTION_GRID,
+        infrastructure_grid_size=BASELINE_INITIAL_INFRASTRUCTURE_GRID,
+        seed=RANDOM_SEED
+    )
+    sweep.to_csv(CSV_DIR / "baseline_sweep.csv", index=False)
+    ensemble.to_csv(CSV_DIR / "baseline_ensemble.csv", index=False)
+    figure_path = plot_baseline_heatmap(sweep)
+    print(f"Completed baseline system analysis: {len(sweep)} parameter combinations "
+          f"in {perf_counter() - start:.2f} seconds.")
+    print(f"Saved Figure 1 to {figure_path}")
 
     # part 2: network structure analysis
     start = perf_counter()
@@ -94,12 +102,14 @@ def main():
     network_summary.to_csv(CSV_DIR / "network_summary.csv", index=False)
     network_metadata.to_csv(CSV_DIR / "network_metadata.csv", index=False)
     network_figure = plot_network_comparison(network_trajectories)
+    plot_network_distributions(network_trajectories)
+    plot_network_phase(network_trajectories)
     print(f"Completed network structure analysis in {perf_counter() - start:.2f} seconds.")
     print(f"Saved Figure 2 to {network_figure}")
 
     # part 3: policy intervention design and evaluation
-    start = perf_counter()
     policy_network = nx.barabasi_albert_graph(N, m=3, seed=RANDOM_SEED)
+    start = perf_counter()
     policy_trajectories, policy_summary = run_policy_comparison(
         network=policy_network,
         t=T,
@@ -113,10 +123,30 @@ def main():
         infrastructure_shock_start_time=PART3_INFRASTRUCTURE_SHOCK_START_TIME,
         infrastructure_shock_levels=PART3_INFRASTRUCTURE_SHOCK_LEVELS,
     )
+    separate_runs, separate_summary = summarize_separate_policy_trajectories(
+        policy_trajectories, T, PART3_SUBSIDY_START_TIME, PART3_SUBSIDY_DURATION,
+        PART3_INFRASTRUCTURE_SHOCK_START_TIME,
+    )
     policy_trajectories.to_csv(CSV_DIR / "policy_trajectories.csv", index=False)
     policy_summary.to_csv(CSV_DIR / "policy_summary.csv", index=False)
-    policy_figure = plot_policy_comparison(policy_trajectories)
-    print(f"Completed policy intervention analysis in {perf_counter() - start:.2f} seconds.")
+    separate_runs.to_csv(CSV_DIR / "separate_policy_runs.csv", index=False)
+    separate_summary.to_csv(CSV_DIR / "separate_policy_summary.csv", index=False)
+    comparison_scenarios = (
+        {"Unforced baseline"}
+        | {f"Subsidy +{level:.2f}" for level in PART3_SUBSIDY_LEVELS}
+        | {f"Infrastructure shock +{level:.2f}" for level in PART3_INFRASTRUCTURE_SHOCK_LEVELS}
+    )
+    comparison_trajectories = policy_trajectories[
+        policy_trajectories["scenario"].isin(comparison_scenarios)
+    ]
+    policy_figure = plot_policy_comparison(comparison_trajectories)
+    plot_policy_success(policy_trajectories)
+    plot_policy_paired_changes(policy_trajectories)
+    plot_separate_policy_thresholds(separate_runs)
+    plot_separate_policy_success(separate_runs)
+    plot_separate_transition_times(separate_runs)
+    print(f"Completed policy intervention analysis: {len(separate_summary)} scenarios "
+            f"in {perf_counter() - start:.2f} seconds.")
     print(f"Saved Figure 3 to {policy_figure}")
 
     # part 4: combined policy threshold analysis
@@ -138,31 +168,11 @@ def main():
     combined_runs.to_csv(CSV_DIR / "combined_policy_runs.csv", index=False)
     combined_summary.to_csv(CSV_DIR / "combined_policy_summary.csv", index=False)
     combined_figure = plot_combined_policy_thresholds(combined_summary)
+    plot_combined_response(combined_summary)
+    plot_combined_paired_changes(combined_runs)
     print(f"Completed combined policy threshold analysis: {len(combined_summary)} combinations "
           f"in {perf_counter() - start:.2f} seconds.")
     print(f"Saved Figure 4 to {combined_figure}")
-
-    # part 5: separate policy threshold analysis
-    start = perf_counter()
-    separate_runs, separate_summary = run_separate_policy_threshold_analysis(
-        network=policy_network,
-        t=T,
-        replications=PART3_ENSEMBLE_SIZE,
-        initial_adoption=PART3_INITIAL_ADOPTION,
-        initial_infrastructure=PART3_INITIAL_INFRASTRUCTURE,
-        seed=RANDOM_SEED,
-        subsidy_start_time=PART3_SUBSIDY_START_TIME,
-        subsidy_duration=PART3_SUBSIDY_DURATION,
-        subsidy_levels=PART4_SUBSIDY_LEVELS,
-        infrastructure_shock_start_time=PART3_INFRASTRUCTURE_SHOCK_START_TIME,
-        infrastructure_shock_levels=PART4_INFRASTRUCTURE_SHOCK_LEVELS,
-    )
-    separate_runs.to_csv(CSV_DIR / "separate_policy_runs.csv", index=False)
-    separate_summary.to_csv(CSV_DIR / "separate_policy_summary.csv", index=False)
-    separate_figure = plot_separate_policy_thresholds(separate_runs)
-    print(f"Completed separate policy threshold analysis: {len(separate_summary)} scenarios "
-          f"in {perf_counter() - start:.2f} seconds.")
-    print(f"Saved Figure 5 to {separate_figure}")
 
 if __name__ == "__main__":
     main()

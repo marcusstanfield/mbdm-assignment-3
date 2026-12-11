@@ -13,7 +13,6 @@ from network.config import (
 
 def plot_baseline_heatmap(sweep: pd.DataFrame) -> Path:
     topologies = ("Complete", "ER", "BA")
-    # topologies = ("Complete",)
     if set(sweep["topology"].unique()) != set(topologies):
         raise ValueError(f"Baseline sweep must contain these topologies: {topologies}.")
     adoption_values = np.sort(sweep["initial_adoption"].unique())
@@ -140,39 +139,53 @@ def plot_network_comparison(trajectories: pd.DataFrame) -> Path:
 
 
 def plot_policy_comparison(trajectories: pd.DataFrame) -> Path:
-    scenarios = list(trajectories["scenario"].drop_duplicates())
-    colors = {"Unforced baseline": "#303030"}
-    subsidy_colors = ["#80B1D3", "#377EB8", "#084594"]
-    shock_colors = ["#FDBB84", "#F16913", "#A63603"]
-    for scenario, color in zip(
-        [name for name in scenarios if name.startswith("Subsidy")],
-        subsidy_colors,
-    ):
-        colors[scenario] = color
-    for scenario, color in zip(
-        [name for name in scenarios if name.startswith("Infrastructure")],
-        shock_colors,
-    ):
-        colors[scenario] = color
+    baseline = trajectories[trajectories["policy"] == "Baseline"]
+    if baseline.empty:
+        raise ValueError("Expected an unforced baseline.")
 
-    figure, axes = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
-    _plot_ensemble_panel(
-        axes[0], trajectories, "scenario", "adoption", scenarios, colors,
-        "EV adoption fraction",
+    policies = (
+        ("Temporary payoff subsidy", "Subsidy", "Blues"),
+        ("Infrastructure capital shock", "Infrastructure shock", "Oranges"),
     )
-    _plot_ensemble_panel(
-        axes[1], trajectories, "scenario", "infrastructure", scenarios, colors,
-        "Infrastructure level",
-    )
-    axes[0].set_title("Adoption")
-    axes[1].set_title("Charging infrastructure")
-    axes[1].legend(loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False)
+    figure, axes = plt.subplots(2, 2, figsize=(15, 9))
+    figure.subplots_adjust(right=0.79, top=0.91, wspace=0.28, hspace=0.32)
+    for row, (policy, label, palette) in enumerate(policies):
+        policy_runs = trajectories[trajectories["policy"] == policy]
+        if policy_runs.empty:
+            plt.close(figure)
+            raise ValueError(f"No trajectories found for {policy}.")
+
+        levels = sorted(policy_runs["intensity"].unique())
+        level_labels = {level: f"{level:.2f}" for level in levels}
+        colors = {"Baseline": "#303030"}
+        palette_colors = plt.colormaps[palette](np.linspace(0.35, 0.9, len(levels)))
+        colors.update({
+            level_labels[level]: color
+            for level, color in zip(levels, palette_colors)
+        })
+        order = ["Baseline", *(level_labels[level] for level in levels)]
+        panel_data = pd.concat([baseline, policy_runs]).copy()
+        panel_data["plot_label"] = panel_data["intensity"].map(level_labels)
+        panel_data.loc[panel_data["policy"] == "Baseline", "plot_label"] = "Baseline"
+
+        for column, value, measure, ylabel in (
+            (0, "adoption", "EV adoption", "EV adoption fraction"),
+            (1, "infrastructure", "Charging infrastructure", "Infrastructure level"),
+        ):
+            axis = axes[row, column]
+            _plot_ensemble_panel(
+                axis, panel_data, "plot_label", value, order, colors, ylabel,
+            )
+            axis.set_title(f"{label}: {measure}")
+
+        handles, labels = axes[row, 0].get_legend_handles_labels()
+        figure.legend(
+            handles, labels, title=policy, loc="center left",
+            bbox_to_anchor=(0.81, 0.75 - row * 0.5), ncol=2, frameon=False,
+            fontsize=8,
+        )
     figure.suptitle("Policy intensity sweep on the BA network")
-    IMG_DIR.mkdir(parents=True, exist_ok=True)
-    output_path = IMG_DIR / "figure3_policy_comparison.png"
-    figure.savefig(output_path, dpi=300, bbox_inches="tight")
-    plt.close(figure)
-    return output_path
+    return _save_additional_figure(figure, "figure3_policy_comparison.png")
 
 
 def plot_combined_policy_thresholds(summary: pd.DataFrame) -> Path:
@@ -243,7 +256,267 @@ def plot_separate_policy_thresholds(runs: pd.DataFrame) -> Path:
     axes[1].legend(loc="best")
     figure.suptitle("Final adoption by policy intensity (one point per replication)")
     IMG_DIR.mkdir(parents=True, exist_ok=True)
-    output_path = IMG_DIR / "figure5_separate_policy_thresholds.png"
+    output_path = IMG_DIR / "figure3c_separate_policy_thresholds.png"
     figure.savefig(output_path, dpi=300)
     plt.close(figure)
     return output_path
+
+
+def _save_additional_figure(figure: plt.Figure, filename: str) -> Path:
+    IMG_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = IMG_DIR / filename
+    figure.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(figure)
+    return output_path
+
+
+def _final_trajectories(trajectories: pd.DataFrame, category: str) -> pd.DataFrame:
+    return (
+        trajectories.sort_values("step")
+        .groupby([category, "seed"], sort=False, as_index=False)
+        .tail(1)
+    )
+
+
+def _paired_changes(
+    runs: pd.DataFrame, reference: pd.DataFrame, group_columns: list[str]
+) -> pd.DataFrame:
+    """Match each scenario to its reference on seed, requiring complete pairs."""
+    groups = runs[group_columns].drop_duplicates()
+    expected = groups.merge(reference[["seed", "final_adoption"]], how="cross")
+    pairs = expected.merge(
+        runs[group_columns + ["seed", "final_adoption"]],
+        on=group_columns + ["seed"],
+        how="outer",
+        suffixes=("_reference", ""),
+        validate="one_to_one",
+        indicator=True,
+    )
+    if not (pairs["_merge"] == "both").all():
+        raise ValueError("Each scenario must contain the same seeds as the reference.")
+    pairs["change"] = pairs["final_adoption"] - pairs["final_adoption_reference"]
+    return pairs
+
+
+def _wilson_interval(successes: int, total: int) -> tuple[float, float]:
+    if total < 1 or not 0 <= successes <= total:
+        raise ValueError("Success counts must be between zero and a positive total.")
+    z = 1.959963984540054
+    proportion = successes / total
+    denominator = 1 + z * z / total
+    center = (proportion + z * z / (2 * total)) / denominator
+    margin = z * np.sqrt(
+        proportion * (1 - proportion) / total + z * z / (4 * total * total)
+    ) / denominator
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def plot_network_distributions(trajectories: pd.DataFrame) -> Path:
+    finals = _final_trajectories(trajectories, "topology")
+    order = ["Complete", "ER", "BA"]
+    figure, axis = plt.subplots(figsize=(7, 5), constrained_layout=True)
+    for position, topology in enumerate(order):
+        values = finals[finals["topology"] == topology].sort_values("seed")["adoption"]
+        if values.empty:
+            plt.close(figure)
+            raise ValueError(f"No trajectories found for {topology}.")
+        offsets = np.linspace(-0.25, 0.25, len(values))
+        axis.scatter(position + offsets, values, s=14, alpha=0.45, color="#2474A6")
+        axis.plot([position - 0.3, position + 0.3], [values.mean()] * 2,
+                  color="#D97706", linewidth=2)
+    axis.axhline(0.5, color="#666666", linestyle="--", label="50% success threshold")
+    axis.set_xticks(range(len(order)), order)
+    axis.set_ylabel("Final EV adoption fraction")
+    axis.set_ylim(-0.02, 1.02)
+    axis.set_title("Final adoption by network (orange = mean)")
+    axis.legend(frameon=False)
+    axis.grid(alpha=0.2)
+    return _save_additional_figure(figure, "figure2a_network_final_distributions.png")
+
+
+def plot_network_phase(trajectories: pd.DataFrame) -> Path:
+    colors = {"Complete": "#565656", "ER": "#2474A6", "BA": "#D97706"}
+    figure, axis = plt.subplots(figsize=(7, 6), constrained_layout=True)
+    for topology, color in colors.items():
+        subset = trajectories[trajectories["topology"] == topology]
+        if subset.empty:
+            plt.close(figure)
+            raise ValueError(f"No trajectories found for {topology}.")
+        for _, run in subset.groupby("seed", sort=False):
+            run = run.sort_values("step")
+            axis.plot(run["infrastructure"], run["adoption"], color=color, alpha=0.04)
+        mean = subset.groupby("step")[["infrastructure", "adoption"]].mean()
+        axis.plot(mean["infrastructure"], mean["adoption"], color=color,
+                  linewidth=2.5, label=f"{topology} mean")
+        axis.scatter(mean["infrastructure"].iloc[0], mean["adoption"].iloc[0],
+                     color=color, marker="o", s=35)
+        axis.scatter(mean["infrastructure"].iloc[-1], mean["adoption"].iloc[-1],
+                     color=color, marker="s", s=35)
+    axis.set(xlabel="Infrastructure level", ylabel="EV adoption fraction",
+             xlim=(-0.02, 1.02), ylim=(-0.02, 1.02),
+             title="Network phase trajectories (circle = start, square = end)")
+    axis.grid(alpha=0.2)
+    axis.legend(frameon=False)
+    return _save_additional_figure(figure, "figure2b_network_phase.png")
+
+
+def _plot_policy_success(runs: pd.DataFrame, filename: str, title: str) -> Path:
+    baseline = runs[runs["policy"] == "Baseline"]
+    if baseline.empty:
+        raise ValueError("Expected an unforced baseline.")
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True,
+                                constrained_layout=True)
+    policies = ("Temporary payoff subsidy", "Infrastructure capital shock")
+    for axis, policy in zip(axes, policies):
+        selected = pd.concat([baseline, runs[runs["policy"] == policy]])
+        if not (selected["policy"] == policy).any():
+            plt.close(figure)
+            raise ValueError(f"No runs found for {policy}.")
+        stats = selected.groupby("intensity")["success"].agg(["sum", "count"])
+        probabilities = stats["sum"] / stats["count"]
+        intervals = [_wilson_interval(int(row["sum"]), int(row["count"]))
+                     for _, row in stats.iterrows()]
+        lower = np.array([interval[0] for interval in intervals])
+        upper = np.array([interval[1] for interval in intervals])
+        axis.errorbar(stats.index, probabilities,
+                      yerr=[np.maximum(0, probabilities.to_numpy() - lower),
+                            np.maximum(0, upper - probabilities.to_numpy())],
+                      marker="o", capsize=3, color="#2474A6")
+        axis.set_title(policy)
+        axis.set_xlabel("Policy intensity (0 = baseline)")
+        axis.set_ylim(-0.04, 1.04)
+        axis.grid(alpha=0.2)
+    axes[0].set_ylabel("Probability of final adoption >= 50%")
+    figure.suptitle(f"{title} (95% Wilson intervals)")
+    return _save_additional_figure(figure, filename)
+
+
+def plot_policy_success(trajectories: pd.DataFrame) -> Path:
+    runs = _final_trajectories(trajectories, "scenario")
+    return _plot_policy_success(runs, "figure3a_policy_success.png",
+                                "Policy success by intensity")
+
+
+def plot_policy_paired_changes(trajectories: pd.DataFrame) -> Path:
+    finals = _final_trajectories(trajectories, "scenario").rename(
+        columns={"adoption": "final_adoption"}
+    )
+    baseline = finals[finals["policy"] == "Baseline"]
+    policies = finals[finals["policy"] != "Baseline"]
+    if baseline.empty or policies.empty:
+        raise ValueError("Expected baseline and policy trajectories.")
+    pairs = _paired_changes(policies, baseline, ["scenario", "policy", "intensity"])
+    scenarios = pairs[["scenario", "policy", "intensity"]].drop_duplicates()
+    scenarios = scenarios.sort_values(["policy", "intensity"])
+    figure, axis = plt.subplots(figsize=(10, 5), constrained_layout=True)
+    for position, scenario in enumerate(scenarios["scenario"]):
+        changes = pairs[pairs["scenario"] == scenario].sort_values("seed")["change"]
+        offsets = np.linspace(-0.25, 0.25, len(changes))
+        axis.scatter(position + offsets, changes, s=14, alpha=0.4, color="#2474A6")
+        axis.plot([position - 0.3, position + 0.3], [changes.mean()] * 2,
+                  color="#D97706", linewidth=2)
+    axis.axhline(0, color="#666666", linestyle="--")
+    axis.set_xticks(range(len(scenarios)), scenarios["scenario"], rotation=30, ha="right")
+    axis.set_ylabel("Final adoption change vs matched baseline")
+    axis.set_ylim(-1.02, 1.02)
+    axis.set_title("Policy effect by seed (orange = mean)")
+    axis.grid(alpha=0.2)
+    return _save_additional_figure(figure, "figure3b_policy_paired_changes.png")
+
+
+def plot_combined_response(summary: pd.DataFrame) -> Path:
+    figure, axis = plt.subplots(figsize=(8, 5), constrained_layout=True)
+    levels = sorted(summary["infrastructure_increment_level"].unique())
+    colors = plt.colormaps["viridis"](np.linspace(0.05, 0.95, len(levels)))
+    for level, color in zip(levels, colors):
+        subset = summary[summary["infrastructure_increment_level"] == level]
+        subset = subset.sort_values("subsidy_level")
+        axis.plot(subset["subsidy_level"], subset["success_probability"],
+                  marker="o", markersize=3, color=color, label=f"{level:g}")
+    axis.set(xlabel="Temporary subsidy", ylabel="Probability of final adoption >= 50%",
+             ylim=(-0.04, 1.04), title="Combined policy response (identical curves overlap)")
+    axis.legend(title="Infrastructure\naddition per step", bbox_to_anchor=(1.02, 1),
+                loc="upper left", frameon=False)
+    axis.grid(alpha=0.2)
+    return _save_additional_figure(figure, "figure4a_combined_response.png")
+
+
+def plot_combined_paired_changes(runs: pd.DataFrame) -> Path:
+    subsidy = runs["subsidy_level"].min()
+    infrastructure = runs["infrastructure_increment_level"].min()
+    reference = runs[(runs["subsidy_level"] == subsidy)
+                     & (runs["infrastructure_increment_level"] == infrastructure)]
+    if reference.empty:
+        raise ValueError("The weakest sampled policy combination is missing.")
+    pairs = _paired_changes(
+        runs, reference, ["subsidy_level", "infrastructure_increment_level"]
+    )
+    pairs["improved"] = pairs["change"] > 0
+    grouped = pairs.groupby(["subsidy_level", "infrastructure_increment_level"])
+    mean_change = grouped["change"].mean().unstack().sort_index().sort_index(axis=1)
+    improved = grouped["improved"].mean().unstack().sort_index().sort_index(axis=1)
+    if mean_change.isna().any().any() or improved.isna().any().any():
+        raise ValueError("Combined policy grid is incomplete.")
+    figure, axes = plt.subplots(1, 2, figsize=(15, 6), constrained_layout=True)
+    for axis, grid, title, cmap, vmin, label in (
+        (axes[0], mean_change, "Mean change", "RdBu", -1, "Final adoption change"),
+        (axes[1], improved, "Share of seeds improved", "viridis", 0, "Share of seeds"),
+    ):
+        image = axis.imshow(grid.to_numpy(), origin="lower", aspect="auto", cmap=cmap, vmin=vmin, vmax=1)
+        axis.set_xticks(range(len(grid.columns)), [f"{value:g}" for value in grid.columns])
+        axis.set_yticks(range(len(grid.index)), [f"{value:g}" for value in grid.index])
+        axis.set(xlabel="Infrastructure addition per step", ylabel="Temporary subsidy",
+                 title=title)
+        for row in range(len(grid.index)):
+            for col in range(len(grid.columns)):
+                value = grid.iloc[row, col]
+                text = f"{value:+.2f}" if vmin < 0 else f"{value:.0%}"
+                if vmin < 0:
+                    color = "white" if abs(value) > 0.6 else "black"
+                else:
+                    color = "white" if value < 0.5 else "black"
+                axis.text(col, row, text, ha="center", va="center", color=color, fontsize=8)
+        figure.colorbar(image, ax=axis, label=label)
+    figure.suptitle(f"Matched-seed changes vs subsidy {subsidy:g}, infrastructure {infrastructure:g}")
+    return _save_additional_figure(figure, "figure4b_combined_paired_changes.png")
+
+
+def plot_separate_policy_success(runs: pd.DataFrame) -> Path:
+    return _plot_policy_success(runs, "figure3d_separate_success.png",
+                                "Separate-policy success by intensity")
+
+
+def plot_separate_transition_times(runs: pd.DataFrame) -> Path:
+    figure, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True,
+                                constrained_layout=True)
+    baseline = runs[runs["policy"] == "Baseline"]
+    if baseline.empty:
+        plt.close(figure)
+        raise ValueError("Expected an unforced baseline.")
+    for axis, policy in zip(axes, ("Temporary payoff subsidy", "Infrastructure capital shock")):
+        selected = pd.concat([baseline, runs[runs["policy"] == policy]])
+        if not (selected["policy"] == policy).any():
+            plt.close(figure)
+            raise ValueError(f"No runs found for {policy}.")
+        intensities = sorted(selected["intensity"].unique())
+        for position, intensity in enumerate(intensities):
+            group = selected[selected["intensity"] == intensity]
+            successful = group[group["success"]]
+            reached = successful[successful["transition_time"].notna()].sort_values("seed")
+            offsets = np.linspace(-0.25, 0.25, len(reached))
+            axis.scatter(position + offsets, reached["transition_time"],
+                         s=16, alpha=0.5, color="#2474A6")
+            axis.text(position, 0.98, f"{len(reached)}/{len(successful)}",
+                      transform=axis.get_xaxis_transform(), ha="center", va="top",
+                      fontsize=8)
+        axis.set_xticks(range(len(intensities)), [f"{value:g}" for value in intensities])
+        axis.set_xlim(-0.5, len(intensities) - 0.5)
+        if not selected["success"].any():
+            axis.text(0.5, 0.5, "No successful runs", transform=axis.transAxes,
+                      ha="center", va="center", color="#666666")
+        axis.set_xlabel("Policy intensity (0 = baseline)")
+        axis.set_title(policy)
+        axis.grid(alpha=0.2)
+    axes[0].set_ylabel("First step with adoption >= 90%")
+    figure.suptitle("Transition times among successful runs (reached 90% / successful)")
+    return _save_additional_figure(figure, "figure3e_separate_transition_times.png")

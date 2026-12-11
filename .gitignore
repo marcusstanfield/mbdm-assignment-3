@@ -6,6 +6,8 @@
 !tests/test_separate_policy.py
 !tests/test_infrastructure_injection.py
 results/
+report/
+report*
 tests/
 /*.pdf
 

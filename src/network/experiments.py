@@ -6,34 +6,8 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from network.simulation import create_network, run_simulation
-
-
-def _create_comparison_networks(n: int, seed: int) -> dict[str, nx.Graph]:
-    return {
-        "Complete": create_network(n),
-        "ER": nx.erdos_renyi_graph(n, p=0.03, seed=seed),
-        "BA": nx.barabasi_albert_graph(n, m=3, seed=seed),
-    }
-
-
-def export_networks_for_gephi(n: int, output_dir: Path, seed: int,) -> None:
-    """Export the comparison networks as Gephi node and undirected edge CSVs."""
-    if n < 4:
-        raise ValueError("Network size must be at least four.")
-    networks = _create_comparison_networks(n, seed)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for name, network in networks.items():
-        nodes = pd.DataFrame(
-            ((node, str(node)) for node in sorted(network.nodes())),
-            columns=["Id", "Label"],
-        )
-        edges = pd.DataFrame(
-            ((source, target, "Undirected") for source, target in network.edges()),
-            columns=["Source", "Target", "Type"],
-        )
-        nodes.to_csv(output_dir / f"{name.lower()}_nodes.csv", index=False)
-        edges.to_csv(output_dir / f"{name.lower()}_edges.csv", index=False)
+from network.simulation import run_simulation
+from network.graphs import create_comparison_networks
 
 
 def run_baseline_system_analysis(
@@ -60,8 +34,8 @@ def run_baseline_system_analysis(
         tuple[pd.DataFrame, pd.DataFrame]: Per-topology summary and per-run
             results, both identified by the ``topology`` column.
     """
-    if n < 4:
-        raise ValueError("Network size must be at least four.")
+    if n < 1:
+        raise ValueError("Network size must be at least one.")
     if t < 1:
         raise ValueError("Number of time steps must be a positive integer.")
     if replications < 1:
@@ -77,8 +51,7 @@ def run_baseline_system_analysis(
     ensemble_records: list[dict] = []
     
     # workaround for now, cause for all 3 network types it takes a lot of time
-    networks = _create_comparison_networks(n, seed)
-    # networks = {"Complete": create_network(n)}
+    networks = create_comparison_networks(n, seed)
     for network_name, network in networks.items():
         for adoption_index, initial_adoption in enumerate(adoption_grid):
             for infrastructure_index, initial_infrastructure in enumerate(infrastructure_grid):
@@ -129,7 +102,9 @@ def run_baseline_system_analysis(
 
 
 def _settling_time(history: np.ndarray, tolerance: float = 0.01) -> int:
-    """Return the first step after which adoption stays near its final value."""
+    """
+    Return the first step after which adoption stays near its final value.
+    """
     outside_band = np.flatnonzero(np.abs(history - history[-1]) > tolerance)
     if outside_band.size == 0:
         return 0
@@ -200,7 +175,7 @@ def run_network_structure_analysis(
     if not 0.0 <= initial_infrastructure <= 1.0:
         raise ValueError("Initial infrastructure must be in range [0, 1].")
 
-    networks = _create_comparison_networks(n, seed)
+    networks = create_comparison_networks(n, seed)
     trajectory_records: list[dict] = []
     metadata_records: list[dict] = []
     for name, network in networks.items():
@@ -255,9 +230,9 @@ def run_policy_comparison(
     seed: int,
     subsidy_start_time: int,
     subsidy_duration: int,
-    subsidy_levels: tuple[float, ...],
+    subsidy_levels: Sequence[float] | npt.NDArray[np.float64],
     infrastructure_shock_start_time: int,
-    infrastructure_shock_levels: tuple[float, ...],
+    infrastructure_shock_levels: Sequence[float] | npt.NDArray[np.float64],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Compare an unforced baseline, temporary payoff subsidies, and one-time
@@ -326,6 +301,10 @@ def run_policy_comparison(
         raise ValueError("Infrastructure shock start time must be in range [0, t).")
     if any(not np.isfinite(level) or level <= 0.0 for level in infrastructure_shock_levels):
         raise ValueError("Infrastructure shock levels must be positive finite numbers.")
+    for levels in (subsidy_levels, infrastructure_shock_levels):
+        labels = [f"{level:.2f}" for level in levels]
+        if len(set(labels)) != len(labels):
+            raise ValueError("Policy levels must be distinct to two decimal places.")
 
     scenarios: list[dict] = [
         {
@@ -455,9 +434,8 @@ def run_separate_policy_threshold_analysis(
     from the step after the shock for shock runs.
     """
     for levels in (subsidy_levels, infrastructure_shock_levels):
-        labels = [f"{level:.2f}" for level in levels]
-        if not labels or len(set(labels)) != len(labels):
-            raise ValueError("Policy levels must be nonempty and distinct to two decimal places.")
+        if len(levels) == 0:
+            raise ValueError("Policy levels must be nonempty.")
 
     trajectories, _ = run_policy_comparison(
         network=network,
@@ -472,6 +450,20 @@ def run_separate_policy_threshold_analysis(
         infrastructure_shock_start_time=infrastructure_shock_start_time,
         infrastructure_shock_levels=tuple(infrastructure_shock_levels),
     )
+    return summarize_separate_policy_trajectories(
+        trajectories, t, subsidy_start_time, subsidy_duration,
+        infrastructure_shock_start_time,
+    )
+
+
+def summarize_separate_policy_trajectories(
+    trajectories: pd.DataFrame,
+    t: int,
+    subsidy_start_time: int,
+    subsidy_duration: int,
+    infrastructure_shock_start_time: int,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Summarize existing policy runs with policy-specific durability references."""
     reference_steps = {
         "Baseline": subsidy_start_time + subsidy_duration,
         "Temporary payoff subsidy": subsidy_start_time + subsidy_duration,
