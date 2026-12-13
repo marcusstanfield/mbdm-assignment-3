@@ -35,6 +35,7 @@ from network.config import (
     PART4_INFRASTRUCTURE_START_TIME,
     PART4_INFRASTRUCTURE_DURATION,
 )
+from network.graphs import create_comparison_networks
 from network.export import export_networks_for_gephi
 from network.experiments import (
     run_baseline_system_analysis,
@@ -50,6 +51,7 @@ from network.plots import (
     plot_combined_policy_thresholds,
     plot_separate_policy_thresholds,
     plot_network_distributions,
+    plot_network_structure,
     plot_network_phase,
     plot_policy_success,
     plot_policy_paired_changes,
@@ -70,6 +72,7 @@ def main():
         seed=RANDOM_SEED
     )
     print(f"Saved Gephi network tables to {CSV_DIR / 'gephi'}")
+    plot_network_structure(create_comparison_networks(N, RANDOM_SEED))
 
     # part 1: baseline system analysis
     start = perf_counter()

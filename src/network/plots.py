@@ -129,7 +129,7 @@ def plot_network_comparison(trajectories: pd.DataFrame) -> Path:
     )
     axes[0].set_title("Adoption")
     axes[1].set_title("Charging infrastructure")
-    axes[1].legend(loc="best", frameon=False)
+    axes[1].legend(loc="center right", frameon=True, framealpha=0.95)
     figure.suptitle("Network topology near the tipping region")
     IMG_DIR.mkdir(parents=True, exist_ok=True)
     output_path = IMG_DIR / "figure2_network_comparison.png"
@@ -418,7 +418,7 @@ def plot_policy_paired_changes(trajectories: pd.DataFrame) -> Path:
     axis.axhline(0, color="#666666", linestyle="--")
     axis.set_xticks(range(len(scenarios)), scenarios["scenario"], rotation=30, ha="right")
     axis.set_ylabel("Final adoption change vs matched baseline")
-    axis.set_ylim(-1.02, 1.02)
+    axis.set_ylim(-1.02 if pairs["change"].min() < 0 else -0.02, 1.02)
     axis.set_title("Policy effect by seed (orange = mean)")
     axis.grid(alpha=0.2)
     return _save_additional_figure(figure, "figure3b_policy_paired_changes.png")
@@ -427,15 +427,25 @@ def plot_policy_paired_changes(trajectories: pd.DataFrame) -> Path:
 def plot_combined_response(summary: pd.DataFrame) -> Path:
     figure, axis = plt.subplots(figsize=(8, 5), constrained_layout=True)
     levels = sorted(summary["infrastructure_increment_level"].unique())
-    colors = plt.colormaps["viridis"](np.linspace(0.05, 0.95, len(levels)))
-    for level, color in zip(levels, colors):
+    profiles = {}
+    for level in levels:
         subset = summary[summary["infrastructure_increment_level"] == level]
         subset = subset.sort_values("subsidy_level")
-        axis.plot(subset["subsidy_level"], subset["success_probability"],
-                  marker="o", markersize=3, color=color, label=f"{level:g}")
+        profile = tuple(zip(subset["subsidy_level"], subset["success_probability"]))
+        profiles.setdefault(profile, []).append(level)
+    colors = plt.colormaps["viridis"](np.linspace(0.05, 0.85, len(profiles)))
+    for (profile, matching_levels), color in zip(profiles.items(), colors):
+        indices = [levels.index(level) for level in matching_levels]
+        if len(matching_levels) > 1 and indices == list(range(indices[0], indices[-1] + 1)):
+            label = f"{matching_levels[0]:g}-{matching_levels[-1]:g} ({len(matching_levels)} levels)"
+        else:
+            label = ", ".join(f"{level:g}" for level in matching_levels)
+        subsidies, probabilities = zip(*profile)
+        axis.plot(subsidies, probabilities, marker="o", markersize=3, color=color, label=label)
     axis.set(xlabel="Temporary subsidy", ylabel="Probability of final adoption >= 50%",
-             ylim=(-0.04, 1.04), title="Combined policy response (identical curves overlap)")
-    axis.legend(title="Infrastructure\naddition per step", bbox_to_anchor=(1.02, 1),
+             ylim=(-0.04, 1.04), title="Combined policy response")
+    axis.legend(title="Infrastructure addition per step\n(identical responses grouped)",
+                bbox_to_anchor=(1.02, 1),
                 loc="upper left", frameon=False)
     axis.grid(alpha=0.2)
     return _save_additional_figure(figure, "figure4a_combined_response.png")
@@ -520,3 +530,45 @@ def plot_separate_transition_times(runs: pd.DataFrame) -> Path:
     axes[0].set_ylabel("First step with adoption >= 90%")
     figure.suptitle("Transition times among successful runs (reached 90% / successful)")
     return _save_additional_figure(figure, "figure3e_separate_transition_times.png")
+
+
+def plot_network_structure(networks: dict) -> Path:
+    import networkx as nx
+
+    figure, axes = plt.subplots(1, 3, figsize=(13, 5), constrained_layout=True)
+    for axis, (name, graph) in zip(axes, networks.items()):
+        degrees = np.array([degree for _, degree in graph.degree()])
+        if name == "Complete":
+            positions = nx.circular_layout(graph)
+            edge_alpha, edge_width = 0.02, 0.3
+        else:
+            connected = graph.subgraph([n for n, d in graph.degree() if d > 0])
+            positions = nx.spring_layout(connected, seed=42, k=1.5 / np.sqrt(len(connected)))
+            isolates = [n for n, d in graph.degree() if d == 0]
+            for i, node in enumerate(isolates):
+                angle = 2 * np.pi * i / max(len(isolates), 1)
+                positions[node] = 1.15 * np.array([np.cos(angle), np.sin(angle)])
+            edge_alpha, edge_width = 0.35, 0.5
+        nx.draw_networkx_edges(
+            graph, positions, ax=axis, alpha=edge_alpha, width=edge_width, edge_color="gray"
+        )
+        nodes = nx.draw_networkx_nodes(
+            graph,
+            positions,
+            ax=axis,
+            node_size=8 + 4 * degrees if name != "Complete" else 12,
+            node_color=degrees,
+            cmap="viridis",
+            vmin=0,
+            vmax=max(degrees.max(), 1),
+            linewidths=0,
+        )
+        axis.set_title(
+            f"{name}\n{graph.number_of_edges()} edges, "
+            f"mean degree {degrees.mean():.1f}, max {degrees.max()}",
+            fontsize=10,
+        )
+        axis.set_aspect("equal")
+        axis.set_axis_off()
+    figure.colorbar(nodes, ax=axes, shrink=0.7, label="Node degree")
+    return _save_additional_figure(figure, "figure_network_structures.png")
